@@ -1,11 +1,6 @@
 import { Router, Request, Response } from "express";
 
-import { getComics, getWeek, upsertWeek } from "@/services";
-import { extractComicData } from "@/utils/htmlParser";
-import { dedupeComics } from "@/utils/parsingUtils";
-import { getCurrentDate, weekAnchor } from "@/utils/dateUtils";
-import type { ComicData, ComicDetails, ComicRequest } from "@/types/locg";
-import { fetchComicDetailsFor } from "./details";
+import { buildWeek } from "@/services";
 
 export const weekRouter = Router();
 
@@ -17,9 +12,13 @@ export const weekRouter = Router();
  *     description: |
  *       Returns fully detailed comics for a publisher's release week (the Monday
  *       containing the requested date). Weeks are snapshotted in a local cache
- *       after the first build; past weeks are served frozen without re-querying
- *       League of Comic Geeks, while the current week is diffed against a cheap
- *       releases-list check and only stale or degraded comics are re-fetched.
+ *       after the first build. Past weeks are served frozen without re-querying
+ *       League of Comic Geeks. The current week and upcoming (future) weeks are
+ *       diffed against a cheap releases-list check and only stale or degraded
+ *       comics are re-fetched — future weeks are also pre-built and kept fresh
+ *       by a background warm-up scheduler. If the releases-list check fails for
+ *       a current or future week and a snapshot exists, the snapshot is served
+ *       as `stale`.
  *     tags:
  *       - Comics
  *     parameters:
@@ -63,11 +62,12 @@ export const weekRouter = Router();
  *                   description: The Monday anchor date of the week (YYYY-MM-DD)
  *                 cache:
  *                   type: string
- *                   enum: [frozen, hit, miss]
+ *                   enum: [frozen, hit, miss, stale]
  *                   description: |
  *                     frozen - immutable past-week snapshot served from cache;
- *                     hit - current week rebuilt from cache with diff/heal;
- *                     miss - current week built fresh
+ *                     hit - current or future week rebuilt from cache with diff/heal;
+ *                     miss - week built fresh;
+ *                     stale - snapshot served because the releases-list check failed
  *                 comics:
  *                   type: array
  *                   items:
@@ -91,55 +91,8 @@ weekRouter.get("/", async (req: Request, res: Response) => {
     if (!publisher || typeof publisher !== "string") {
       return res.status(400).json({ error: "publisher query parameter is required" });
     }
-    const dateStr = typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : getCurrentDate();
-
-    const anchor = weekAnchor(dateStr);
-    const live = anchor === weekAnchor(getCurrentDate());
-    const cached = getWeek(publisher, anchor);
-
-    // Frozen weeks (any past week): serve the immutable snapshot, never re-query.
-    if (cached && !live) {
-      return res.json({ publisher, week: anchor, cache: "frozen", comics: cached.comics });
-    }
-
-    // Cheap, CF-safe overview list is always checked for the requested week.
-    const params: Record<string, string | string[]> = { "publisher[]": [publisher] };
-    if (!live) params.date = anchor;
-    const list = dedupeComics(extractComicData((await getComics(params)).list));
-
-    let comics: ComicDetails[];
-
-    if (!cached) {
-      comics = collectSuccessful(
-        await fetchComicDetailsFor(list.map(toDetailRequest))
-      );
-    } else {
-      const listState = new Map(list.map((c) => [String(c.id), listStateKey(c)]));
-      const cachedState = new Map(cached.comics.map((c) => [String(c.id), detailStateKey(c)]));
-      const stale = list.filter((c) => listState.get(String(c.id)) !== cachedState.get(String(c.id)));
-      const healable = new Set(cached.degradedIds.filter((id) => listState.has(id)));
-      const heal = list.filter(
-        (c) => healable.has(String(c.id)) && !stale.some((s) => s.id === c.id)
-      );
-      const work = [...stale, ...heal];
-      const fetched =
-        work.length > 0
-          ? collectSuccessful(await fetchComicDetailsFor(work.map(toDetailRequest)))
-          : [];
-      const fetchedIds = new Set(fetched.map((c) => String(c.id)));
-      comics = [
-        ...cached.comics.filter(
-          (c) =>
-            listState.has(String(c.id)) &&
-            listState.get(String(c.id)) === cachedState.get(String(c.id)) &&
-            !fetchedIds.has(String(c.id))
-        ),
-        ...fetched,
-      ];
-    }
-
-    upsertWeek(publisher, anchor, comics);
-    res.json({ publisher, week: anchor, cache: cached ? "hit" : "miss", comics });
+    const dateStr = typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : undefined;
+    res.json(await buildWeek(publisher, dateStr));
   } catch (error) {
     console.error("Error building comic week:", error);
     res.status(500).json({
@@ -148,28 +101,3 @@ weekRouter.get("/", async (req: Request, res: Response) => {
     });
   }
 });
-
-function normalizeDate(d: Date | string): string {
-  if (d instanceof Date) return d.toISOString().slice(0, 10);
-  return String(d);
-}
-
-function listStateKey(c: ComicData): string {
-  return `${c.title}|${normalizeDate(c.date)}|${c.price}`;
-}
-
-function detailStateKey(c: ComicDetails): string {
-  return `${c.title}|${normalizeDate(c.releaseDate)}|${c.price}`;
-}
-
-function toDetailRequest(c: ComicData): ComicRequest {
-  return {
-    comicId: c.parentId ?? c.id,
-    title: c.titlePath,
-    variantId: c.variantId !== undefined ? String(c.variantId) : undefined,
-  };
-}
-
-function collectSuccessful(results: Awaited<ReturnType<typeof fetchComicDetailsFor>>): ComicDetails[] {
-  return results.filter((r): r is ComicDetails => !("error" in r));
-}

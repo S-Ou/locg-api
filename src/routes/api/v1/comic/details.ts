@@ -4,8 +4,6 @@ import { ComicRequest } from "@/types";
 
 export const detailsRouter = Router();
 
-export { fetchComicDetailsFor, type DetailResult } from "@/services";
-
 /**
  * @swagger
  * /comic/details:
