@@ -31,6 +31,7 @@ export async function buildWeek(publisher: string, dateStr?: string): Promise<We
   if (anchor !== liveAnchor) params.date = anchor;
 
   let list: ComicData[];
+
   try {
     list = dedupeComics(extractComicData((await getComics(params)).list));
   } catch (error) {
@@ -53,12 +54,16 @@ export async function buildWeek(publisher: string, dateStr?: string): Promise<We
       await fetchComicDetailsFor(list.map(toDetailRequest))
     );
   } else {
-    const listState = new Map(list.map((c) => [String(c.id), listStateKey(c)]));
-    const cachedState = new Map(cached.comics.map((c) => [String(c.id), detailStateKey(c)]));
-    const stale = list.filter((c) => listState.get(String(c.id)) !== cachedState.get(String(c.id)));
-    const healable = new Set(cached.degradedIds.filter((id) => listState.has(id)));
+    // Identity-keyed diff: a list row maps to the cached entry its detail
+    // request produces (variants resolve to their parent comic's id on both
+    // sides). Cross-page state keys can never agree, so they are not used.
+    const identity = (c: ComicData) => String(c.parentId ?? c.id);
+    const listKeys = new Set(list.map(identity));
+    const cachedIds = new Set(cached.comics.map((c) => String(c.id)));
+    const stale = list.filter((c) => !cachedIds.has(identity(c)));
+    const healable = new Set(cached.degradedIds.filter((id) => listKeys.has(id)));
     const heal = list.filter(
-      (c) => healable.has(String(c.id)) && !stale.some((s) => s.id === c.id)
+      (c) => healable.has(identity(c)) && !stale.some((s) => s.id === c.id)
     );
     const work = [...stale, ...heal];
     const fetched =
@@ -68,30 +73,36 @@ export async function buildWeek(publisher: string, dateStr?: string): Promise<We
     const fetchedIds = new Set(fetched.map((c) => String(c.id)));
     comics = [
       ...cached.comics.filter(
-        (c) =>
-          listState.has(String(c.id)) &&
-          listState.get(String(c.id)) === cachedState.get(String(c.id)) &&
-          !fetchedIds.has(String(c.id))
+        (c) => listKeys.has(String(c.id)) && !fetchedIds.has(String(c.id))
       ),
       ...fetched,
     ];
   }
 
+  // A collapsed rebuild must never destroy a healthy snapshot (dead detail
+  // lane): keep and serve the last-good data instead, mirroring stale-serve.
+  if (cached && cached.comics.length > 0 && comics.length === 0) {
+    console.warn(
+      `[WeekCache] Rebuild produced 0 comics for ${publisher}/${anchor}; keeping cached snapshot (${cached.comics.length} comics)`,
+    );
+    upsertWeek(publisher, anchor, cached.comics);
+    return { publisher, week: anchor, cache: "stale", comics: cached.comics };
+  }
+  if (
+    cached &&
+    comics.length > 0 &&
+    comics.every((c) => c.synthesized === true) &&
+    cached.comics.some((c) => c.synthesized !== true)
+  ) {
+    console.warn(
+      `[WeekCache] Rebuild fully degraded for ${publisher}/${anchor}; keeping cached snapshot (${cached.comics.length} comics)`,
+    );
+    upsertWeek(publisher, anchor, cached.comics);
+    return { publisher, week: anchor, cache: "stale", comics: cached.comics };
+  }
+
   upsertWeek(publisher, anchor, comics);
   return { publisher, week: anchor, cache: cached ? "hit" : "miss", comics };
-}
-
-function normalizeDate(d: Date | string): string {
-  if (d instanceof Date) return d.toISOString().slice(0, 10);
-  return String(d);
-}
-
-function listStateKey(c: ComicData): string {
-  return `${c.title}|${normalizeDate(c.date)}|${c.price}`;
-}
-
-function detailStateKey(c: ComicDetails): string {
-  return `${c.title}|${normalizeDate(c.releaseDate)}|${c.price}`;
 }
 
 function toDetailRequest(c: ComicData): ComicRequest {

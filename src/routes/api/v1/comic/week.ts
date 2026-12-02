@@ -16,9 +16,9 @@ export const weekRouter = Router();
  *       League of Comic Geeks. The current week and upcoming (future) weeks are
  *       diffed against a cheap releases-list check and only stale or degraded
  *       comics are re-fetched — future weeks are also pre-built and kept fresh
- *       by a background warm-up scheduler. If the releases-list check fails for
- *       a current or future week and a snapshot exists, the snapshot is served
- *       as `stale`.
+ *       by a background warm-up scheduler. If the releases-list check or the
+ *       detail rebuild fails for a current or future week and a snapshot
+ *       exists, the snapshot is served as `stale`.
  *     tags:
  *       - Comics
  *     parameters:
@@ -67,7 +67,8 @@ export const weekRouter = Router();
  *                     frozen - immutable past-week snapshot served from cache;
  *                     hit - current or future week rebuilt from cache with diff/heal;
  *                     miss - week built fresh;
- *                     stale - snapshot served because the releases-list check failed
+ *                     stale - snapshot served because the releases-list check
+ *                     or detail rebuild failed
  *                 comics:
  *                   type: array
  *                   items:
