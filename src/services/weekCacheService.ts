@@ -53,3 +53,12 @@ export function upsertWeek(publisher: string, week: string, comics: ComicDetails
        fetched_at = datetime('now')`
   ).run(publisher, week, JSON.stringify(comics), JSON.stringify(degraded));
 }
+
+export function listWarmupPublishers(): string[] {
+  const rows = db
+    .prepare(
+      "SELECT DISTINCT publisher FROM week_cache WHERE fetched_at > datetime('now', '-30 days')"
+    )
+    .all() as { publisher: string }[];
+  return rows.map((r) => r.publisher);
+}

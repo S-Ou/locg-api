@@ -11,6 +11,10 @@ declare namespace NodeJS {
 
     SQLITE_PATH?: string;
 
+    WEEK_WARMUP_INTERVAL_MS?: string;
+    WEEK_WARMUP_FORWARD_WEEKS?: string;
+    WEEK_WARMUP_INITIAL_DELAY_MS?: string;
+
     EXPRESS_SESSION_SECRET?: string;
   }
 }
