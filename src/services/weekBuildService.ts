@@ -101,6 +101,16 @@ export async function buildWeek(publisher: string, dateStr?: string): Promise<We
     return { publisher, week: anchor, cache: "stale", comics: cached.comics };
   }
 
+  // A first build of a past week that collapsed to zero comics must never be
+  // cached: the empty row would be served frozen forever with no snapshot to
+  // protect or heal. Leave the week uncached so the next crawl retries it.
+  if (!cached && past && comics.length === 0) {
+    console.warn(
+      `[WeekCache] First build of past week ${publisher}/${anchor} produced 0 comics; leaving uncached for retry`,
+    );
+    return { publisher, week: anchor, cache: "miss", comics };
+  }
+
   upsertWeek(publisher, anchor, comics);
   return { publisher, week: anchor, cache: cached ? "hit" : "miss", comics };
 }
