@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --import tsx --test tests/*.test.ts",
     "dev": "nodemon --exec tsx src/index.ts --devmode",
     "build": "tsc -p tsconfig.build.json",
     "start": "tsx src/index.ts"
